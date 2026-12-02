@@ -48,15 +48,15 @@ So ``Client.Typing.Local.Event`` is package ``Client.Typing``, subpackage ``Loca
    Core.Supports.Add [ "Client.Typing 1", "Client.Typing.Local 1" ]
    ````
 
-2. A server that takes part answers ``Client.Typing 1`` with ``Client.Typing.Settings``, and ``Client.Typing.Local 1`` with ``Client.Typing.Local.Prefixes``, if it wants only some lines reported.
-3. The client sends ``Client.Typing.Local.State`` only after it has received ``Client.Typing.Settings`` on this connection. A server that does not want typing does not support the package, never sends ``Settings``, and is never told when the player types.
+2. Once a player has logged in on the connection, a server that takes part sends ``Client.Typing.Settings``, and ``Client.Typing.Local.Prefixes`` if it wants only some lines reported. Listing the package only says the client understands it; the server sends nothing before login.
+3. The client sends ``Client.Typing.Local.State`` only after it has received ``Client.Typing.Settings`` on this connection, and only into the scopes ``Settings`` allows. A server that does not want typing does not support the package, never sends ``Settings``, and is never told when the player types.
 4. The server sends a scope's messages only to clients that list that scope. Listing ``Client.Typing`` alone turns on no scope.
 
 Listing a scope means the client supports it. Whether the player wants to see it is up to the client.
 
 ### Client.Typing.Settings
 
-Sent by the server once the client lists ``Client.Typing``, and again whenever the settings change. A later ``Settings`` replaces the earlier one.
+Sent by the server once a player has logged in on a connection that lists ``Client.Typing``, and again whenever the settings change. A later ``Settings`` replaces the earlier one.
 
 ````json
 Client.Typing.Settings {
@@ -70,12 +70,24 @@ Client.Typing.Settings {
 | version  | integer | **Optional** | The highest version of the package the server supports: ``2`` for the [advanced implementation](#advanced-implementation). 1 when absent |
 | repeat   | integer | **Optional** | Seconds between repeats while the player goes on typing. 10 when absent |
 | idle     | integer | **Optional** | Seconds without a keystroke after which the client reports that typing stopped. 10 when absent. A game with long poses may ask for more |
+| scopes   | array of string | **Optional** | The scopes the client may report into now, such as ``["Local", "Channel"]``. Absent means every scope the client listed. An empty list means none |
 
 A server that takes part sends ``Settings`` even when it has nothing to change from the defaults, as ``Client.Typing.Settings {}``. A client ignores properties it does not know, so later versions can add settings.
 
+#### Logging in and out
+
+- The server sends ``Settings`` when a player logs in on the connection, not when the client lists the package.
+- When the player logs out, or the connection goes back to the login screen, the server sends ``Settings`` again with an empty ``scopes``:
+
+  ````json
+  Client.Typing.Settings { "scopes": [] }
+  ````
+
+  The client then sends no ``State`` and forgets every typer it shows, until a ``Settings`` with scopes arrives after the next login.
+
 ### Client.Typing.Local.Prefixes
 
-Sent by the server once the client lists ``Client.Typing.Local``, and again whenever the list changes. It lists the commands that count as typing in the room, usually the ones other players see, such as ``say`` and ``pose``. A line counts if it starts with one of them, ignoring case. An empty list, or no list, means the server wants to hear about any line. See [Which lines count](#which-lines-count).
+Sent by the server with ``Settings`` after login, to a client that lists ``Client.Typing.Local``, and again whenever the list changes. It lists the commands that count as typing in the room, usually the ones other players see, such as ``say`` and ``pose``. A line counts if it starts with one of them, ignoring case. An empty list, or no list, means the server wants to hear about any line. See [Which lines count](#which-lines-count).
 
 ````json
 Client.Typing.Local.Prefixes ["say ", "pose ", "\"", ":", ";"]
@@ -174,7 +186,7 @@ The server tracks, for each connection, whether it is typing and its ``since``. 
 - A connection that closes, or that is not heard from for longer than a receiver would keep showing it (see [ttl](#ttl)), stops typing.
 - When a player leaves a room, the server sends ``is: false`` for them to the players in the room they left, and an empty list to the player who moved.
 - The server leaves out players who cannot see the typer (for example, because the typer is hidden), and players the typer could not speak to (for example, because of an ignore list). The typer is never told about themselves.
-- The server ignores ``State`` from a connection with no player logged in.
+- The server drops ``State`` from a connection with no player logged in, and ``State`` for a scope ``Settings`` did not allow. It drops them silently: GMCP has no error reply.
 - The server limits how often it relays ``State`` from one connection, so a client that starts and stops in a loop cannot flood a room. About one change a second is enough.
 
 #### since
@@ -246,7 +258,7 @@ Every subpackage is a scope, with the same commands:
 
 A scope the client types into (``Local``, ``Channel``) has all of them. A scope the server works out for itself (``Global``, ``CurrentScene``) has only ``Event`` and ``Listen``.
 
-Every scope is turned on the same way as ``Local`` in [Starting](#starting): the client lists it in ``Core.Supports``, the server answers with that scope's ``Prefixes`` if it has any, and the server sends a scope's messages only to clients that list it. Listing ``Client.Typing.Local`` does not turn on any other scope, and neither does listing ``Client.Typing``.
+Every scope is turned on the same way as ``Local`` in [Starting](#starting): the client lists it in ``Core.Supports``, the server sends that scope's ``Prefixes`` after login if it has any, and the server sends a scope's messages only to clients that list it. Listing ``Client.Typing.Local`` does not turn on any other scope, and neither does listing ``Client.Typing``.
 
 ````
 Core.Supports.Add [ "Client.Typing 2", "Client.Typing.Local 1", "Client.Typing.Channel 1", "Client.Typing.Global 1", "Client.Typing.CurrentScene 1" ]
@@ -291,7 +303,7 @@ Client.Typing.Channel.Pattern [
 - The pattern must start with ``^``, so it matches from the start of the line, as a prefix does. Every alternative at the top level starts with ``^``.
 - It must not contain an end anchor (``$``, ``\z`` or ``\Z``). It describes how a line starts, and the player has not finished typing it.
 - Write it in the syntax common to ECMAScript and PCRE, without lookbehind or backreferences. The client matches it ignoring case, so the pattern carries no flags.
-- The server sends it to clients that list ``Client.Typing 2``, once the client lists the scope and again whenever it changes. An empty string, or no ``Pattern`` at all, adds nothing.
+- The server sends it to clients that list ``Client.Typing 2``, after login once the client lists the scope, and again whenever it changes. An empty string, or no ``Pattern`` at all, adds nothing.
 - A version 1 client never receives it and uses ``Prefixes`` alone, so a server that sends a pattern still sends prefixes for the lines they can describe. An empty ``Prefixes`` means "any line" to such a client.
 - A client ignores a pattern that breaks these rules or that it cannot compile, and uses ``Prefixes`` alone. It caps the pattern's length and the time spent matching, since the pattern comes from the server.
 
@@ -316,7 +328,7 @@ Channels the receiving player listens to. Listeners hear a channel wherever they
 
 #### Client.Typing.Channel.Prefixes
 
-Sent by the server once the client lists ``Client.Typing.Channel``, and again whenever the player's channels change. One item per channel the player can speak on, with the commands and aliases that talk on it, compared without regard to case. An empty list means the player has no channels.
+Sent by the server after login to a client that lists ``Client.Typing.Channel``, and again whenever the player's channels change. One item per channel the player can speak on, with the commands and aliases that talk on it, compared without regard to case. An empty list means the player has no channels.
 
 ````json
 Client.Typing.Channel.Prefixes [
